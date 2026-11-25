@@ -145,7 +145,6 @@ class TestPreflight(WorkflowCase):
         with untouched("glassbox.evaluation.read_all"), self.assertRaises(evaluation.AnchorError):
             evaluation.run_anchor(config, readers, skip_render=True)
 
-
     def test_cli_judge_and_selected_variants_are_forwarded(self):
         self.cli([
             "run", "--judge", "pairwise", "--interfaces", "cards,table",

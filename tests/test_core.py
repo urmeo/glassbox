@@ -605,7 +605,6 @@ class TestCorrelations(unittest.TestCase):
             self.assertTrue(math.isnan(function([], [])))
 
 
-
 class _ScoreJudge(Judge):
     simulated = True
     deterministic = True
@@ -644,7 +643,6 @@ class TestMissingJudgeScores(ScoringCase):
         self.assertEqual([row.pref_rank for row in scenario.rows], [1, None, 1])
         self.assertTrue(math.isnan(scenario.spearman))
         self.assertEqual(scenario.reversals, [])
-
 
     def test_missing_baseline_has_no_lift_rank(self):
         book = evaluation.ScoreBook([

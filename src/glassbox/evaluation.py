@@ -1100,7 +1100,7 @@ def _inputs(
         not isinstance(reader, core.Reader) for reader in readers
     ):
         raise ValueError("%s needs readers" % label)
-    for identities, label in (
+    for identities, kind in (
         ([scenario.id for scenario in scenarios], "scenario IDs"),
         ([reader.name for reader in readers], "reader names"),
     ):
@@ -1108,7 +1108,7 @@ def _inputs(
             any(not isinstance(value, str) or not value.strip() for value in identities)
             or len(set(identities)) != len(identities)
         ):
-            raise ValueError("%s must be nonempty and distinct" % label)
+            raise ValueError("%s must be nonempty and distinct" % kind)
     core.boolean(skip_render, "skip_render")
 
 
@@ -1563,9 +1563,9 @@ class StudyConfig:
             raise StudyError(str(exc)) from None
         object.__setattr__(self, "readers", reader_specs)
         object.__setattr__(self, "judge", judge)
-        for field in ("scenarios", "interfaces"):
-            values = core.strings(getattr(self, field), field, StudyError, optional=True)
-            object.__setattr__(self, field, values)
+        for name in ("scenarios", "interfaces"):
+            values = core.strings(getattr(self, name), name, StudyError, optional=True)
+            object.__setattr__(self, name, values)
         if self.interfaces is not None:
             for variant in self.interfaces:
                 if variant not in core.INTERFACE_VARIANTS:
