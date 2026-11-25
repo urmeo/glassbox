@@ -626,8 +626,8 @@ def _parse_question(
     )
     raw_choices = raw.get("choices")
     _require(
-        isinstance(raw_choices, list) and 2 <= len(raw_choices) <= 26,
-        "%s: needs 2 to 26 choices for A-Z answer letters" % where,
+        isinstance(raw_choices, list) and len(raw_choices) >= 2,
+        "%s: needs at least 2 choices" % where,
     )
     choices: List[Choice] = []
     seen_ids, seen_text, seen_values = set(), set(), set()
@@ -866,8 +866,7 @@ def validate_output_dir(out_dir, *, protected_paths=()) -> Path:
         repository = package.parent.parent
         if package.parent.name == "src":
             roots.extend(
-                repository / name
-                for name in ("src", "data", "docs", "tests", "scripts", ".github")
+                repository / name for name in ("src", "tests", "scripts", "docs", "assets")
             )
         roots.extend(
             Path(path).resolve() for path in protected_paths if Path(path).is_dir()

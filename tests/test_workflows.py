@@ -100,14 +100,14 @@ class TestConfigurations(unittest.TestCase):
 
 
 class TestPreflight(WorkflowCase):
-    def test_removed_runtime_options_fail_before_any_work(self):
+    def test_unsupported_runtime_options_fail_before_any_work(self):
         for command, option, value in (
             ("run", "--readers", "remote:model"),
             ("run", "--judge", "pairwise:remote:model"),
             ("repair", "--reader", "proxy:model"),
             ("anchor", "--readers", "remote:model"),
             ("optimize", "--readers", "remote:model"),
-            ("optimize", "--training", "removed-plan.yaml"),
+            ("optimize", "--training", "plan.yaml"),
         ):
             args = [command, option, value, "--skip-render", "--out", self.root]
             if command == "anchor":
@@ -209,7 +209,7 @@ class TestOutputPreflight(WorkflowCase):
         package = root / "src/glassbox"
         package.mkdir(parents=True)
         with patch("glassbox.core.__file__", str(package / "core.py")):
-            for folder in ("src", "data", "docs", "tests", "scripts", ".github"):
+            for folder in ("src", "tests", "scripts", "docs", "assets"):
                 with self.subTest(folder=folder), self.assertRaises(ValueError):
                     validate_output_dir(root / folder / "results")
             self.assertEqual(validate_output_dir(root / "outputs"), root / "outputs")

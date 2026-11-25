@@ -40,7 +40,7 @@ tests/             Core, readers, workflows
 ## Run
 
 Python 3.9+, from the repository root. The bundled readers and judges run offline.
-Chrome is optional for screenshots.
+Chrome is optional for screenshots; GlassBox looks for it at the default macOS install path.
 
 ```bash
 python3 -m pip install -r requirements.txt
