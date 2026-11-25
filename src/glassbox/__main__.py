@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence
@@ -40,14 +39,8 @@ def _print_summary(result: evaluation.StudyResult) -> None:
         )
     if h1.judge.simulated:
         print("judge scores are synthetic")
-    if h1.divergence_found:
-        ranking_status = "divergence found"
-    elif any(math.isfinite(row.pref_score) for s in h1.scenarios for row in s.rows):
-        ranking_status = "no reversal among scored interfaces"
-    else:
-        ranking_status = "judge scores unavailable"
     print("Rankings: %s (mean Spearman = %s)" % (
-        ranking_status, _corr(h1.mean_spearman),
+        h1.ranking_status, evaluation.format_correlation(h1.mean_spearman),
     ))
     for scenario in h1.scenarios:
         for reversal in scenario.reversals:
@@ -110,8 +103,9 @@ def cmd_optimize(args: argparse.Namespace) -> int:
         % (", ".join(sorted(search_result.generator_features)) or "(none)")
     )
     print(
-        "comprehension lift: selected %+.0f pts; cards %+.0f pts"
-        % (search_result.generator_reward * 100, search_result.cards_reward * 100)
+        "comprehension lift: selected %s; cards %s"
+        % (evaluation.format_lift(search_result.generator_reward),
+           evaluation.format_lift(search_result.cards_reward))
     )
     print("wrote %s and %s" % (paths["report"], paths["selection"]))
     return 0
@@ -140,8 +134,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if result.any_reader_simulated:
         print("simulated reader answers are fixture outputs")
     print(
-        "held-out lift: selected %+.0f pts; cards %+.0f pts"
-        % (result.aggregate.selected_lift * 100, result.aggregate.cards_lift * 100)
+        "held-out lift: selected %s; cards %s"
+        % (evaluation.format_lift(result.aggregate.selected_lift),
+           evaluation.format_lift(result.aggregate.cards_lift))
     )
     print("wrote %s and %s" % (paths["report"], paths["evaluation"]))
     return 0
@@ -149,7 +144,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
 def cmd_anchor(args: argparse.Namespace) -> int:
     anchor = evaluation.load_anchor_set(args.set)
-    protected = (anchor._source_path,) if anchor._source_path is not None else ()
+    protected = core.config_source_paths(anchor)
     core.validate_output_files(
         args.out, ("anchor.md", "anchor.yaml"), protected_paths=protected
     )
@@ -168,18 +163,14 @@ def cmd_anchor(args: argparse.Namespace) -> int:
         "anchor %s: Spearman=%s Pearson=%s Kendall=%s (%d items)"
         % (
             anchor.id,
-            _corr(result.spearman),
-            _corr(result.pearson),
-            _corr(result.kendall),
+            evaluation.format_correlation(result.spearman),
+            evaluation.format_correlation(result.pearson),
+            evaluation.format_correlation(result.kendall),
             result.n_items,
         )
     )
     print("wrote %s" % paths["report"])
     return 0
-
-
-def _corr(value: float) -> str:
-    return "unknown" if not math.isfinite(value) else "%.2f" % value
 
 
 def cmd_repair(args: argparse.Namespace) -> int:

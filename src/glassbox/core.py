@@ -156,22 +156,20 @@ def positive_integer(value, name, error=ValueError):
 
 def boolean(value, name, error=ValueError):
     if not isinstance(value, bool):
-        raise error("%s must be boolean" % name)
+        raise error("%s must be a boolean" % name)
     return value
 
 
-def finite_json(value, error=ValueError, depth=0):
+def finite_json(value, error=ValueError, label="configuration", depth=0):
     if depth > 100:
-        raise error("configuration JSON nesting exceeds 100 levels")
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
+        raise error("%s JSON nesting exceeds 100 levels" % label)
+    if value is None or isinstance(value, (str, bool)) or _finite(value):
         return value
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
-        return {key: finite_json(item, error, depth + 1) for key, item in value.items()}
+        return {key: finite_json(item, error, label, depth + 1) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [finite_json(item, error, depth + 1) for item in value]
-    raise error("configuration must contain finite JSON values")
+        return [finite_json(item, error, label, depth + 1) for item in value]
+    raise error("%s must contain finite JSON values" % label)
 
 
 def object_fields(raw, fields, error):
@@ -195,6 +193,15 @@ def strict_json(raw):
         raise ValueError("nonfinite JSON value %s" % value)
 
     return finite_json(json.loads(raw, object_pairs_hook=pairs, parse_constant=constant))
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False)
+
+
+def json_sha256(value: Any) -> str:
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
 def _config_location(kind, source):
@@ -239,6 +246,11 @@ def load_config_object(kind, source, parser, error):
     return config
 
 
+def config_source_paths(config: Any) -> Tuple[Path, ...]:
+    path = getattr(config, "_source_path", None)
+    return () if path is None else (path,)
+
+
 # Families
 
 @dataclass(frozen=True)
@@ -251,11 +263,11 @@ class FamilyIdentity:
 
 
 def resolve_family(reader_spec: str) -> FamilyIdentity:
-    if isinstance(reader_spec, str):
-        provider, separator, persona = reader_spec.strip().partition(":")
-        if separator and provider.lower() == "simulated" and persona in SIMULATED_PERSONAS:
-            return FamilyIdentity("simulated", persona, "simulated", True, "simulated-fixture")
-    return FamilyIdentity("unknown", "unknown", "unknown", False, "unknown")
+    try:
+        persona = simulated_persona(reader_spec)
+    except ValueError:
+        return FamilyIdentity("unknown", "unknown", "unknown", False, "unknown")
+    return FamilyIdentity("simulated", persona, "simulated", True, "simulated-fixture")
 
 
 # Compute
@@ -540,23 +552,6 @@ def _finite(value: Any) -> bool:
         return False
 
 
-def _json_values(value: Any, depth: int = 0) -> None:
-    _require(depth <= 100, "scenario JSON nesting exceeds 100 levels")
-    if value is None or isinstance(value, (str, bool)):
-        return
-    if isinstance(value, (int, float)):
-        _require(_finite(value), "scenario numeric values must be finite")
-    elif isinstance(value, dict):
-        _require(all(isinstance(key, str) for key in value), "scenario object keys must be strings")
-        for item in value.values():
-            _json_values(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _json_values(item, depth + 1)
-    else:
-        raise SchemaError("scenario values must contain JSON data")
-
-
 def raw_field_names(items: List[Dict[str, Any]]) -> set:
     return {key for item in items for key in item if key not in ("id", "label")}
 
@@ -665,12 +660,12 @@ def _parse_question(
     _require(
         isinstance(answer, str) and answer in seen_ids, "%s: answer is not among choices" % where
     )
-    return Question(qid, raw["stem"], copy.deepcopy(spec), choices, answer)
+    return Question(qid, raw["stem"], spec, choices, answer)
 
 
 def parse_scenario(raw: Dict[str, Any]) -> Scenario:
     _require(isinstance(raw, dict), "scenario must be an object")
-    _json_values(raw)
+    raw = finite_json(raw, SchemaError, "scenario")
     sid = raw.get("id")
     _require(_text(sid), "scenario has no id")
     for key in ("title", "domain", "description"):
@@ -719,9 +714,7 @@ def parse_scenario(raw: Dict[str, Any]) -> Scenario:
                 all(_finite(item.get(question.target_field)) for item in items),
                 "%s/%s: target values must be finite numeric" % (sid, question.id),
             )
-    scenario = Scenario(
-        sid, raw["title"], raw["domain"], raw["description"], copy.deepcopy(data), questions
-    )
+    scenario = Scenario(sid, raw["title"], raw["domain"], raw["description"], data, questions)
     metric = scenario.presentation.primary_metric
     if metric in raw_fields:
         _require(
@@ -744,21 +737,13 @@ def scenario_payload(scenario: Scenario) -> Dict[str, Any]:
     try:
         payload = asdict(scenario)
         payload["resolved_presentation"] = asdict(scenario.presentation)
-        _json_values(payload)
-        return payload
+        return finite_json(payload, SchemaError, "scenario")
     except (TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise SchemaError("cannot snapshot malformed scenario: %s" % exc) from exc
 
 
 def scenario_sha256(scenario: Scenario) -> str:
-    encoded = json.dumps(
-        scenario_payload(scenario),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return json_sha256(scenario_payload(scenario))
 
 
 def load_scenario(path: str) -> Scenario:
@@ -1683,12 +1668,7 @@ class SimulatedReader(Reader):
     family_basis = "simulated-fixture"
 
     def __init__(self, persona: str):
-        if persona not in SIMULATED_PERSONAS:
-            raise ValueError(
-                "unknown simulated persona %r (have %s)"
-                % (persona, ", ".join(SIMULATED_PERSONAS))
-            )
-        self.persona = persona
+        self.persona = _known_persona(persona)
         self.family = "simulated"
         self.name = "simulated:" + persona
 
@@ -1783,23 +1763,30 @@ class SimulatedReader(Reader):
 
 # Reader selection
 
-def validate_reader_spec(spec: str, *, shorthand: bool = False) -> str:
-    spec = config_text(spec, "reader spec")
-    if shorthand and spec == "simulated":
-        return spec
-    provider, separator, persona = spec.partition(":")
-    if not separator or provider.lower() != "simulated":
-        raise ValueError("unsupported reader %r; use simulated:<persona>" % spec)
-    persona = persona.strip()
+def _known_persona(persona: str) -> str:
     if persona not in SIMULATED_PERSONAS:
         raise ValueError(
             "unknown simulated persona %r (have %s)" % (persona, ", ".join(SIMULATED_PERSONAS))
         )
-    return "simulated:" + persona
+    return persona
+
+
+def simulated_persona(spec: str) -> str:
+    spec = config_text(spec, "reader spec")
+    provider, separator, persona = spec.partition(":")
+    if not separator or provider.lower() != "simulated":
+        raise ValueError("unsupported reader %r; use simulated:<persona>" % spec)
+    return _known_persona(persona.strip())
+
+
+def validate_reader_spec(spec: str, *, shorthand: bool = False) -> str:
+    if shorthand and config_text(spec, "reader spec") == "simulated":
+        return "simulated"
+    return "simulated:" + simulated_persona(spec)
 
 
 def build_reader(spec: str) -> Reader:
-    return SimulatedReader(validate_reader_spec(spec).split(":", 1)[1])
+    return SimulatedReader(simulated_persona(spec))
 
 
 def expand_reader_specs(specs: List[str]) -> List[str]:

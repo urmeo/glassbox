@@ -561,7 +561,7 @@ class TestSelection(SelectionCase):
             ({"selection_reward": float("nan")}, "configuration must contain finite JSON values"),
             ({"selection_reward": 2}, "selection_reward must be finite and between -1 and 1"),
             ({"selection_reward": True}, "selection_reward must be finite and between -1 and 1"),
-            ({"skip_render": "false"}, "skip_render must be boolean"),
+            ({"skip_render": "false"}, "skip_render must be a boolean"),
             ({"selection_protocol": "other"}, "unsupported selection protocol"),
             ({"baseline_sampling": "other"}, "unsupported selection baseline protocol"),
             ({"scenarios": []}, "selection requires source scenarios"),

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import os
 import platform
@@ -25,6 +23,10 @@ from . import core
 
 CEILING_VARIANT = "raw"
 BASELINE_VARIANT = "baseline"
+READER_IDENTITY = (
+    "provider", "model", "model_family", "family_resolved", "family_basis", "simulated",
+    "deterministic",
+)
 
 Cell = Tuple[str, str, str]
 
@@ -64,8 +66,6 @@ def read_all(
     replicates: int = 1,
 ) -> List[QuestionResult]:
     core.positive_integer(replicates, "replicates")
-    if not isinstance(skip_render, bool):
-        raise ValueError("skip_render must be a boolean")
     try:
         scenarios, readers = list(scenarios), list(readers)
     except TypeError as exc:
@@ -127,11 +127,7 @@ class ScoreBook:
         self.variants = _ordered_variants({r.variant for r in self.results})
         self._reader_rows: Dict[str, QuestionResult] = {}
         self._cell: Dict[Cell, List[QuestionResult]] = {}
-        identity_fields = (
-            "reader_family", "reader_simulated", "reader_provider", "reader_model",
-            "reader_model_family", "reader_family_resolved", "reader_family_basis",
-            "reader_deterministic",
-        )
+        identity_fields = ("reader_family",) + tuple("reader_" + key for key in READER_IDENTITY)
         for result in self.results:
             previous = self._reader_rows.setdefault(result.reader, result)
             if any(getattr(previous, name) != getattr(result, name) for name in identity_fields):
@@ -357,9 +353,7 @@ class SimulatedJudge(Judge):
 
 
 def validate_judge_spec(spec: str) -> str:
-    if not isinstance(spec, str) or not spec.strip():
-        raise ValueError("judge must be a nonempty string")
-    spec = spec.strip()
+    spec = core.config_text(spec, "judge")
     if spec in ("polish", "simulated", "simulated:polish"):
         return "polish"
     if spec in ("pairwise", "pairwise:simulated", "pairwise:polish"):
@@ -497,11 +491,7 @@ class PairwiseRatingJudge(Judge):
             self.target,
             self.modality,
         )
-        key = hashlib.sha256(
-            json.dumps(
-                identity, sort_keys=True, separators=(",", ":"), allow_nan=False
-            ).encode("utf-8")
-        ).hexdigest()
+        key = core.json_sha256(identity)
         if key in self._cache:
             return self._cache[key]
         credits = {variant: 0.0 for variant in self._variants}
@@ -725,6 +715,14 @@ class H1Analysis:
     def divergence_found(self) -> bool:
         return any(s.reversals for s in self.scenarios)
 
+    @property
+    def ranking_status(self) -> str:
+        if self.divergence_found:
+            return "divergence found"
+        if any(math.isfinite(row.pref_score) for s in self.scenarios for row in s.rows):
+            return "no reversal among scored interfaces"
+        return "judge scores unavailable"
+
 
 def _rank_desc(scores: List[float]) -> List[Optional[int]]:
     order = sorted(
@@ -894,8 +892,7 @@ def repair(
 ) -> RepairResult:
     if type(max_turns) is not int or max_turns < 0:
         raise ValueError("max_turns must be a nonnegative integer")
-    if not isinstance(skip_render, bool):
-        raise ValueError("skip_render must be a boolean")
+    core.boolean(skip_render, "skip_render")
     presentation = core.build_variant(scenario, START_VARIANT, target=question)
     turns: List[RepairTurn] = []
     description = ""
@@ -1017,30 +1014,17 @@ class EvalResult:
 
 
 def _reader_metadata(reader: core.Reader) -> Dict[str, Any]:
-    return {
-        "name": reader.name,
-        "provider": reader.provider,
-        "model": getattr(reader, "model", ""),
-        "model_family": reader.model_family,
-        "family_resolved": reader.family_resolved,
-        "family_basis": reader.family_basis,
-        "simulated": reader.simulated,
-        "deterministic": reader.deterministic,
-    }
+    return {"name": reader.name, **{key: getattr(reader, key, "") for key in READER_IDENTITY}}
 
 
 def _selection_inputs_sha256(
     scenarios: Sequence[core.Scenario], readers: Sequence[core.Reader], skip_render: bool
 ) -> str:
-    inputs = {
+    return core.json_sha256({
         "scenarios": [core.scenario_sha256(scenario) for scenario in scenarios],
         "readers": [_reader_metadata(reader) for reader in readers],
         "skip_render": skip_render,
-    }
-    encoded = json.dumps(
-        inputs, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    })
 
 
 def evaluate_generator(
@@ -1195,8 +1179,7 @@ def _inputs(
             or len(set(identities)) != len(identities)
         ):
             raise ValueError("%s must be nonempty and distinct" % label)
-    if not isinstance(skip_render, bool):
-        raise ValueError("skip_render must be a boolean")
+    core.boolean(skip_render, "skip_render")
 
 
 # Selection
@@ -1207,10 +1190,7 @@ _FIELDS = {
     "selection_protocol", "baseline_sampling", "skip_render", "readers", "scenarios",
     "sha256",
 }
-_READER_FIELDS = {
-    "name", "provider", "model", "model_family", "family_resolved", "family_basis",
-    "simulated", "deterministic",
-}
+_READER_FIELDS = {"name", *READER_IDENTITY}
 _SNAPSHOT_FIELDS = {
     "id", "title", "domain", "description", "data", "questions", "resolved_presentation",
 }
@@ -1250,15 +1230,6 @@ class SelectionArtifact:
         return selection_payload(self)["sha256"]
 
 
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                      allow_nan=False)
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _fields(raw: Any, expected: set, label: str) -> None:
     if not isinstance(raw, dict) or set(raw) != expected:
         raise SelectionError("%s has missing or unknown fields" % label)
@@ -1270,12 +1241,14 @@ def _hash(value: Any, label: str) -> None:
 
 
 def scenario_content_sha256(scenario: core.Scenario) -> str:
-    return _digest({"data": scenario.data, "questions": [asdict(q) for q in scenario.questions]})
+    return core.json_sha256(
+        {"data": scenario.data, "questions": [asdict(q) for q in scenario.questions]}
+    )
 
 
 def _source_sha256(scenario: core.Scenario) -> str:
     items = sorted(scenario.items, key=lambda item: item["id"])
-    return _digest(_normalize_numbers({"items": items, "derived": scenario.derived}))
+    return core.json_sha256(_normalize_numbers({"items": items, "derived": scenario.derived}))
 
 
 def _normalize_numbers(value: Any) -> Any:
@@ -1318,7 +1291,7 @@ def freeze_selection(evaluation: EvalResult, scenarios: Sequence[core.Scenario],
             for scenario in scenarios
         ],
     }
-    raw["sha256"] = _digest(raw)
+    raw["sha256"] = core.json_sha256(raw)
     return parse_selection(raw)
 
 
@@ -1347,8 +1320,7 @@ def parse_selection(raw: Any) -> SelectionArtifact:
         raise SelectionError("unsupported selection protocol")
     if raw["baseline_sampling"] != "fresh_per_candidate_and_cards":
         raise SelectionError("unsupported selection baseline protocol")
-    if type(raw["skip_render"]) is not bool:
-        raise SelectionError("skip_render must be boolean")
+    core.boolean(raw["skip_render"], "skip_render", SelectionError)
     readers = raw["readers"]
     if not isinstance(readers, list) or not readers:
         raise SelectionError("selection requires source readers")
@@ -1390,9 +1362,9 @@ def parse_selection(raw: Any) -> SelectionArtifact:
         contents.add(item["content_sha256"])
     _hash(raw["sha256"], "selection hash")
     unsigned = {key: value for key, value in raw.items() if key != "sha256"}
-    if raw["sha256"] != _digest(unsigned):
+    if raw["sha256"] != core.json_sha256(unsigned):
         raise SelectionError("selection artifact digest does not match its content")
-    return SelectionArtifact(_canonical(raw))
+    return SelectionArtifact(core.canonical_json(raw))
 
 
 def selection_payload(artifact: SelectionArtifact) -> Dict[str, Any]:
@@ -1581,13 +1553,9 @@ def run_anchor(
     ):
         raise AnchorError("reader names must be nonempty and distinct")
     if out_dir is not None:
-        protected = (
-            (anchor._source_path,)
-            if getattr(anchor, "_source_path", None) is not None
-            else ()
-        )
         core.validate_output_files(
-            out_dir, ("anchor.md", "anchor.yaml"), protected_paths=protected
+            out_dir, ("anchor.md", "anchor.yaml"),
+            protected_paths=core.config_source_paths(anchor),
         )
     scenarios_by_id = core.load_all_scenarios()
     question_ids = {}
@@ -1712,11 +1680,7 @@ def run_study(config: StudyConfig, out_dir: str) -> StudyResult:
     if not isinstance(config, StudyConfig):
         raise StudyError("config must be a StudyConfig")
     config.__post_init__()
-    protected = (
-        (config._source_path,)
-        if getattr(config, "_source_path", None) is not None
-        else ()
-    )
+    protected = core.config_source_paths(config)
     core.validate_output_files(
         out_dir, ("report.md", "results.yaml"), protected_paths=protected
     )
@@ -1756,6 +1720,26 @@ SIMULATED_CAVEAT = (
     "> **Simulated readers only.** Scores follow fixture rules and do not measure "
     "model or human comprehension."
 )
+
+
+def format_lift(value: float) -> str:
+    return "%+.0f pts" % (value * 100) if math.isfinite(value) else "undefined"
+
+
+def format_correlation(value: float) -> str:
+    return "%.2f" % value if math.isfinite(value) else "undefined"
+
+
+def _percent(value: float) -> str:
+    return "%.0f%%" % (value * 100) if math.isfinite(value) else "undefined"
+
+
+def _reader_caveats(all_simulated: bool, any_simulated: bool, outputs: str = "scores") -> List[str]:
+    if all_simulated:
+        return [SIMULATED_CAVEAT]
+    if any_simulated:
+        return ["> **Mixed readers.** Some %s come from synthetic fixtures." % outputs]
+    return []
 
 
 def _report_values(obj: Any) -> Any:
@@ -1804,9 +1788,7 @@ def run_metadata(
         }
         meta["reader_identity"] = {
             name: {
-                key: getattr(book._reader_rows[name], "reader_" + key)
-                for key in ("provider", "model", "model_family", "family_resolved",
-                            "family_basis", "simulated", "deterministic")
+                key: getattr(book._reader_rows[name], "reader_" + key) for key in READER_IDENTITY
             }
             for name in book.readers
         }
@@ -1818,10 +1800,6 @@ def run_metadata(
     if study is not None:
         meta["study"] = study
     return meta
-
-
-def _pct(value: float) -> str:
-    return "%+.0f pts" % (value * 100) if math.isfinite(value) else "undefined"
 
 
 def build_results(
@@ -1900,10 +1878,7 @@ def render_report_md(
         "# GlassBox: MCQ lift vs %s" % target,
         "Readers: " + ", ".join("`%s`" % reader for reader in book.readers),
     ]
-    if h1.simulated:
-        paragraphs.append(SIMULATED_CAVEAT)
-    elif h1.any_reader_simulated:
-        paragraphs.append("> **Mixed readers.** Some scores come from synthetic fixtures.")
+    paragraphs.extend(_reader_caveats(h1.simulated, h1.any_reader_simulated))
     judge_lines = [
         "Judge: `%s`; target **%s**; modality `%s`; protocol `%s`; comparisons %d."
         % (h1.judge.name, target, h1.judge.modality, h1.judge.protocol, h1.judge.comparison_count)
@@ -1920,16 +1895,10 @@ def render_report_md(
             "> **Synthetic judge.** These scores use fixed fixture rules."
         )
     judge_lines.append("Declared deterministic: **%s**." % ("yes" if h1.deterministic else "no"))
-    if h1.divergence_found:
-        ranking_status = "a reversal is present"
-    elif any(math.isfinite(row.pref_score) for scenario in h1.scenarios for row in scenario.rows):
-        ranking_status = "no reversal among scored interfaces"
-    else:
-        ranking_status = "judge scores unavailable"
     paragraphs.extend([
         "\n".join(judge_lines),
         "Judge score and MCQ lift: **%s**; mean Spearman %s across %d scenarios."
-        % (ranking_status, _corr(h1.mean_spearman), len(h1.scenarios)),
+        % (h1.ranking_status, format_correlation(h1.mean_spearman), len(h1.scenarios)),
     ])
     if any(not math.isfinite(row.pref_score) for scenario in h1.scenarios for row in scenario.rows):
         paragraphs.append(
@@ -1939,11 +1908,13 @@ def render_report_md(
         paragraphs.extend([
             "## %s" % scenario.scenario_id,
             "Spearman(judge, lift) = **%s**; reader agreement = **%s**."
-            % (_corr(scenario.spearman), _corr(scenario.reader_agreement)),
+            % (format_correlation(scenario.spearman),
+               format_correlation(scenario.reader_agreement)),
             "\n".join(_table(
                 ["interface", "MCQ lift", "accuracy", target, "lift rank", "judge rank"],
                 "|---|---:|---:|---:|:---:|:---:|",
-                ([row.variant, _pct(row.comp_lift), _percent(row.mean_accuracy), _corr(row.pref_score),
+                ([row.variant, format_lift(row.comp_lift), _percent(row.mean_accuracy),
+                  format_correlation(row.pref_score),
                   row.comp_rank if row.comp_rank is not None else "undefined",
                   row.pref_rank if row.pref_rank is not None else "undefined"]
                  for row in sorted(scenario.rows, key=lambda row: (row.comp_rank is None, row.comp_rank or 0))),
@@ -1953,7 +1924,7 @@ def render_report_md(
             paragraphs.append("\n".join(
                 "- **Reversal:** `%s` scores above `%s` on %s (+%.2f), with lower MCQ lift (%s)."
                 % (reversal.preferred, reversal.understood, target,
-                   reversal.pref_gap, _pct(-reversal.comp_gap))
+                   reversal.pref_gap, format_lift(-reversal.comp_gap))
                 for reversal in scenario.reversals
             ))
         else:
@@ -2005,13 +1976,12 @@ def write_run(
 def render_transcript_md(
     result: RepairResult, scenario: core.Scenario, question: core.Question
 ) -> str:
-    correct_text = next(choice.text for choice in question.choices if choice.id == question.answer)
     paragraphs = [
         "# Repair transcript: answer accuracy",
         "Scenario `%s` · reader `%s` · question `%s`"
         % (result.scenario_id, result.reader, result.question_id),
         "> %s" % question.stem,
-        "Correct answer: **%s**" % correct_text,
+        "Correct answer: **%s**" % question.correct_choice.text,
     ]
     if result.reader.startswith("simulated:"):
         paragraphs.append(SIMULATED_CAVEAT)
@@ -2057,14 +2027,6 @@ ANCHOR_FIXTURE_CAVEAT = (
 )
 
 
-def _percent(value: float) -> str:
-    return "%.0f%%" % (value * 100) if math.isfinite(value) else "undefined"
-
-
-def _corr(value: float) -> str:
-    return "undefined" if not math.isfinite(value) else "%.2f" % value
-
-
 def render_anchor_md(result: AnchorResult) -> str:
     anchor = result.anchor
     lines = [
@@ -2079,7 +2041,8 @@ def render_anchor_md(result: AnchorResult) -> str:
         lines.extend([SIMULATED_CAVEAT, ""])
     lines.extend([
         "**Correlation (model vs human accuracy, %d items):** Spearman %s · Pearson %s · Kendall %s."
-        % (result.n_items, _corr(result.spearman), _corr(result.pearson), _corr(result.kendall)), "",
+        % (result.n_items, format_correlation(result.spearman),
+           format_correlation(result.pearson), format_correlation(result.kendall)), "",
     ])
     lines.extend(_table(
         ["item", "human", "model", "gap (percentage points)"], "|---|---:|---:|---:|",
@@ -2134,10 +2097,7 @@ def render_optimize_md(
         "Readers scoring the reward: " + ", ".join("`%s`" % reader for reader in readers),
         OPTIMIZE_CAVEAT,
     ]
-    if ev.all_readers_simulated:
-        paragraphs.append(SIMULATED_CAVEAT)
-    elif ev.any_reader_simulated:
-        paragraphs.append("> **Mixed readers.** Some rewards come from synthetic fixtures.")
+    paragraphs.extend(_reader_caveats(ev.all_readers_simulated, ev.any_reader_simulated, "rewards"))
     paragraphs.extend([
         "Protocol `%s`; %d candidates; %d scenarios; %d readers; baseline `%s`."
         % (ev.selection_protocol, ev.candidate_count, ev.scenario_count,
@@ -2145,8 +2105,9 @@ def render_optimize_md(
         "**Selected features:** `%s`" % (", ".join(sorted(ev.generator_features)) or "(none)"),
         "\n".join(_table(
             ["interface", "comprehension lift"], "|---|---:|",
-            [("selected interface", _pct(ev.generator_reward)),
-             ("fixed polished cards", _pct(ev.cards_reward)), ("plain-text baseline", "+0 pts")],
+            [("selected interface", format_lift(ev.generator_reward)),
+             ("fixed polished cards", format_lift(ev.cards_reward)),
+             ("plain-text baseline", "+0 pts")],
         )),
         "Higher in-sample lift than fixed cards: **%s**; positive measured plain-text lift: **%s**."
         % ("yes" if ev.beats_preference_tuned else "no", "yes" if ev.beats_plaintext else "no"),
@@ -2195,23 +2156,22 @@ def render_evaluation_md(result: HeldOutResult) -> str:
         "Features were frozen before evaluation. Scenario IDs and task content are disjoint from the recorded selection set.\n"
         "This checks recorded selection history; it cannot verify access outside this workflow.",
     ]
-    if result.all_readers_simulated:
-        paragraphs.append(SIMULATED_CAVEAT)
-    elif result.any_reader_simulated:
-        paragraphs.append("> **Mixed readers.** Some scores come from synthetic fixtures.")
+    paragraphs.extend(_reader_caveats(result.all_readers_simulated, result.any_reader_simulated))
     paragraphs.extend([
         "Selected features: " + (", ".join(sorted(result.selected_features)) or "(none)")
-        + "\nSelection-set lift: %s (used for selection, not held-out)." % _pct(result.selection_reward),
+        + "\nSelection-set lift: %s (used for selection, not held-out)."
+        % format_lift(result.selection_reward),
         "\n".join(_table(
             ["evaluation scenario", "questions", "selected accuracy", "cards accuracy",
              "baseline accuracy", "selected lift", "cards lift"],
             "|---|---:|---:|---:|---:|---:|---:|",
             ([scenario.scenario_id, scenario.question_count, _percent(scenario.selected_accuracy),
               _percent(scenario.cards_accuracy), _percent(scenario.baseline_accuracy),
-              _pct(scenario.selected_lift), _pct(scenario.cards_lift)] for scenario in result.scenarios),
+              format_lift(scenario.selected_lift), format_lift(scenario.cards_lift)]
+             for scenario in result.scenarios),
         )),
         "Mean held-out lift: selected %s; cards %s.\n"
-        % (_pct(result.aggregate.selected_lift), _pct(result.aggregate.cards_lift))
+        % (format_lift(result.aggregate.selected_lift), format_lift(result.aggregate.cards_lift))
         + "Scenarios receive equal weight. The baseline is shared by the fixed selected and cards views within each evaluation scenario.\n"
         "Scores describe these scenarios and readers; they do not establish population generalization.",
     ])
