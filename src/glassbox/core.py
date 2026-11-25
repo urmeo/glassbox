@@ -390,11 +390,9 @@ def apply_op(
         chooser = min if op == "argmin" else max
         return chooser(order, key=lambda item_id: values[item_id])
     if op == "rank":
-        k = int(compute_spec["k"])
         reverse = compute_spec.get("order", "asc") == "desc"
         ordered = sorted(order, key=lambda item_id: values[item_id], reverse=reverse)
-        k = max(1, min(k, len(ordered)))
-        return ordered[k - 1]
+        return ordered[compute_spec["k"] - 1]
     if op.startswith("count_"):
         threshold = compute_spec["threshold"]
         compare = _COUNT_OPS[op]
@@ -526,12 +524,6 @@ class Scenario:
             cards_fields=list(pres.get("cards_fields", [])),
             detail_fields=list(pres.get("detail_fields", raw_fields)),
         )
-
-    def item(self, item_id: str) -> Dict[str, Any]:
-        for item in self.items:
-            if item["id"] == item_id:
-                return item
-        raise KeyError("no item %r in scenario %r" % (item_id, self.id))
 
 
 def _require(condition: bool, message: str) -> None:
@@ -746,27 +738,11 @@ def scenario_sha256(scenario: Scenario) -> str:
     return json_sha256(scenario_payload(scenario))
 
 
-def load_scenario(path: str) -> Scenario:
-    try:
-        with open(path, "r", encoding="utf-8") as stream:
-            raw = decode_yaml(stream.read(), str(path))
-        return parse_scenario(raw)
-    except (OSError, UnicodeError, ResourceError) as exc:
-        raise SchemaError("%s: %s" % (path, exc)) from exc
-
-
-def load_all_scenarios(directory: Optional[str] = None) -> Dict[str, Scenario]:
+def load_all_scenarios() -> Dict[str, Scenario]:
     out: Dict[str, Scenario] = {}
     try:
-        names = resource_names("scenarios") if directory is None else sorted(os.listdir(directory))
-        for name in names:
-            if not name.endswith(".yaml"):
-                continue
-            scenario = (
-                parse_scenario(resource_yaml("scenarios", name))
-                if directory is None
-                else load_scenario(os.path.join(directory, name))
-            )
+        for name in resource_names("scenarios"):
+            scenario = parse_scenario(resource_yaml("scenarios", name))
             _require(scenario.id not in out, "duplicate scenario id %r" % scenario.id)
             out[scenario.id] = scenario
     except (OSError, ResourceError) as exc:
@@ -806,13 +782,10 @@ def validate_scenario(scenario: Scenario) -> List[str]:
     return errors
 
 
-def validate_all(directory: Optional[str] = None) -> Tuple[bool, List[str]]:
-    scenarios: Dict[str, Scenario] = load_all_scenarios(directory)
+def validate_all() -> Tuple[bool, List[str]]:
+    scenarios: Dict[str, Scenario] = load_all_scenarios()
     if not scenarios:
-        return False, [
-            "no scenarios found in %s"
-            % (directory if directory is not None else "packaged scenarios")
-        ]
+        return False, ["no scenarios found in packaged scenarios"]
 
     report: List[str] = []
     all_errors: List[str] = []
@@ -1132,7 +1105,6 @@ def with_features(
     scenario: Scenario,
     base: Presentation,
     added: FrozenSet[str],
-    new_name: Optional[str] = None,
     target: Optional[Question] = None,
 ) -> Presentation:
     if target is None and base.target_question_id is not None:
@@ -1140,7 +1112,7 @@ def with_features(
         if target is None:
             raise ValueError("presentation target question no longer exists")
     combined = frozenset(base.features | added)
-    name = new_name or (base.variant + "+" + "+".join(sorted(added)))
+    name = base.variant + "+" + "+".join(sorted(added))
     return build_presentation(scenario, combined, variant=name, target=target)
 
 

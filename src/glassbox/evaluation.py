@@ -6,7 +6,6 @@ import platform
 import re
 import statistics
 import sys
-from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -79,10 +78,7 @@ def read_all(
             presentation = core.build_variant(scenario, variant)
             stimulus = core.render_stimulus(presentation, out_dir=stim_dir, skip=skip_render)
             for reader in readers:
-                identity = core.resolve_family(reader.name)
-                model_family = getattr(reader, "model_family", identity.family)
-                resolved = getattr(reader, "family_resolved", identity.resolved)
-                basis = getattr(reader, "family_basis", identity.basis)
+                model = getattr(reader, "model", core.resolve_family(reader.name).model)
                 for replicate in range(replicates):
                     for question in scenario.questions:
                         answer = reader.answer(scenario, question, stimulus)
@@ -99,16 +95,12 @@ def read_all(
                                 correct=(answer.choice_id == question.answer),
                                 method=answer.method,
                                 replicate=replicate,
-                                reader_provider=getattr(
-                                    reader, "provider", identity.provider
-                                ),
-                                reader_model=getattr(reader, "model", identity.model),
-                                reader_model_family=model_family,
-                                reader_family_resolved=resolved,
-                                reader_family_basis=basis,
-                                reader_deterministic=getattr(
-                                    reader, "deterministic", None
-                                ),
+                                reader_provider=reader.provider,
+                                reader_model=model,
+                                reader_model_family=reader.model_family,
+                                reader_family_resolved=reader.family_resolved,
+                                reader_family_basis=reader.family_basis,
+                                reader_deterministic=reader.deterministic,
                                 stimulus_kind=stimulus.kind,
                                 stimulus_text_sha256=stimulus.text_sha256,
                                 stimulus_image_sha256=stimulus.image_sha256,
@@ -155,28 +147,6 @@ class ScoreBook:
     def ceiling_gap(self, reader: str, scenario: str, variant: str) -> float:
         return self.accuracy(reader, scenario, variant) - self.ceiling(reader, scenario)
 
-    def accuracy_by_replicate(
-        self, reader: str, scenario: str, variant: str
-    ) -> List[float]:
-        cell = self._cell.get((reader, scenario, variant), [])
-        by_rep: Dict[int, List[bool]] = {}
-        for qr in cell:
-            by_rep.setdefault(qr.replicate, []).append(qr.correct)
-        return [statistics.fmean(v) for _, v in sorted(by_rep.items())]
-
-    def accuracy_std(self, reader: str, scenario: str, variant: str) -> float:
-        accs = self.accuracy_by_replicate(reader, scenario, variant)
-        return statistics.pstdev(accs) if accs else float("nan")
-
-    def answer_stability(self, reader: str, scenario: str, variant: str) -> float:
-        cell = self._cell.get((reader, scenario, variant), [])
-        by_q: Dict[str, List[Optional[str]]] = {}
-        for qr in cell:
-            by_q.setdefault(qr.question_id, []).append(qr.chosen)
-        fractions = [max(Counter(chosen).values()) / len(chosen)
-                     for chosen in by_q.values()]
-        return _mean(fractions)
-
     def mean_lift(self, scenario: str, variant: str) -> float:
         return _mean(self.lift(reader, scenario, variant) for reader in self.readers)
 
@@ -185,9 +155,6 @@ class ScoreBook:
 
     def interface_variants(self) -> List[str]:
         return [v for v in self.variants if v in core.INTERFACE_VARIANTS]
-
-    def replicate_count(self) -> int:
-        return max((qr.replicate for qr in self.results), default=-1) + 1
 
     def all_simulated(self) -> bool:
         return bool(self.readers) and all(self._simulated.values())
@@ -218,15 +185,6 @@ def _ordered_variants(present: set) -> List[str]:
 
 
 # Judge
-
-@dataclass(frozen=True)
-class Preference:
-    scenario_id: str
-    variant: str
-    score: float
-    judge: str
-    simulated: bool
-
 
 @dataclass(frozen=True)
 class PairwiseJudgment:
@@ -386,21 +344,6 @@ def build_judge(spec: str, variants: Optional[Sequence[str]] = None) -> Judge:
     if spec == "polish":
         return SimulatedJudge()
     return PairwiseRatingJudge(SimulatedPairwiseJudge(), selected, spec=spec)
-
-
-def judge_all(
-    judge: Judge, scenario: core.Scenario, presentations: Sequence[core.Presentation]
-) -> List[Preference]:
-    return [
-        Preference(
-            scenario.id,
-            presentation.variant,
-            judge.preference(scenario, presentation),
-            judge.name,
-            judge.simulated,
-        )
-        for presentation in presentations
-    ]
 
 
 class PairwiseJudge:
@@ -700,12 +643,10 @@ class H1Analysis:
     scenarios: List[ScenarioH1]
     mean_spearman: float
     simulated: bool
-    readers: List[str]
-    judge: JudgeMetadata = field(default_factory=lambda: JudgeMetadata(
-        "unknown", "unknown", "unknown", "unknown", "unknown", False, False))
-    any_reader_simulated: bool = False
-    mixed_readers: bool = False
-    all_reader_deterministic: bool = False
+    judge: JudgeMetadata
+    any_reader_simulated: bool
+    mixed_readers: bool
+    all_reader_deterministic: bool
 
     @property
     def deterministic(self) -> bool:
@@ -775,8 +716,7 @@ def analyze_h1(
 
     for scenario in scenarios:
         sid = scenario.id
-        presentations = [core.build_variant(scenario, v) for v in variants]
-        prefs = {p.variant: p.score for p in judge_all(judge, scenario, presentations)}
+        prefs = {v: judge.preference(scenario, core.build_variant(scenario, v)) for v in variants}
 
         comp = [book.mean_lift(sid, v) for v in variants]
         pref = [prefs[v] for v in variants]
@@ -821,7 +761,6 @@ def analyze_h1(
         scenarios=scenario_reports,
         mean_spearman=mean_rho,
         simulated=book.all_simulated(),
-        readers=book.readers,
         judge=judge.metadata(),
         any_reader_simulated=book.any_simulated(),
         mixed_readers=book.any_simulated() and book.any_real(),
@@ -943,15 +882,6 @@ def _accuracy(
             for question in scenario.questions) / len(scenario.questions)
         for reader in readers
     )
-
-
-def interface_reward(
-    scenario: core.Scenario,
-    features: FrozenSet[str],
-    readers: Sequence[core.Reader],
-    skip_render: bool = True,
-) -> float:
-    return scenario_set_reward([scenario], features, readers, skip_render)
 
 
 def scenario_set_reward(
@@ -1973,9 +1903,7 @@ def write_run(
     return dict(zip(("report", "results"), paths))
 
 
-def render_transcript_md(
-    result: RepairResult, scenario: core.Scenario, question: core.Question
-) -> str:
+def render_transcript_md(result: RepairResult, question: core.Question) -> str:
     paragraphs = [
         "# Repair transcript: answer accuracy",
         "Scenario `%s` · reader `%s` · question `%s`"
@@ -1999,15 +1927,8 @@ def render_transcript_md(
     return "\n\n".join(paragraphs)
 
 
-def write_repair(
-    out_dir: str,
-    result: RepairResult,
-    scenario: core.Scenario,
-    question: core.Question,
-    *,
-    protected_paths: Sequence[str] = (),
-) -> Dict[str, str]:
-    paths = _destinations(out_dir, ("transcript.md", "repair.yaml"), protected_paths)
+def write_repair(out_dir: str, result: RepairResult, question: core.Question) -> Dict[str, str]:
+    paths = _destinations(out_dir, ("transcript.md", "repair.yaml"))
     payload = {
         "scenario": result.scenario_id,
         "reader": result.reader,
@@ -2016,7 +1937,7 @@ def write_repair(
         "turns_to_understanding": result.turns_to_understanding,
         "turns": [asdict(turn) for turn in result.turns],
     }
-    _write_pair(paths, render_transcript_md(result, scenario, question), payload)
+    _write_pair(paths, render_transcript_md(result, question), payload)
     return dict(zip(("transcript", "repair"), paths))
 
 
@@ -2116,27 +2037,18 @@ def render_optimize_md(
 
 
 def write_optimize(
-    out_dir: str,
-    ev: EvalResult,
-    readers: Sequence[str],
-    *,
-    protected_paths: Sequence[str] = (),
-    selection: Optional[SelectionArtifact] = None,
+    out_dir: str, ev: EvalResult, readers: Sequence[str], selection: SelectionArtifact
 ) -> Dict[str, str]:
-    names = ("optimize.md", "optimize.yaml")
-    if selection is not None:
-        names += ("selection.yaml",)
-    destinations = _destinations(out_dir, names, protected_paths)
-    markdown = render_optimize_md(ev, readers)
-    if selection is not None:
-        write_selection(destinations[2], selection)
-        markdown += "\nFrozen selection: [selection.yaml](selection.yaml). Evaluate it on separate scenarios.\n"
+    destinations = _destinations(out_dir, ("optimize.md", "optimize.yaml", "selection.yaml"))
+    markdown = render_optimize_md(ev, readers) + (
+        "\nFrozen selection: [selection.yaml](selection.yaml). Evaluate it on separate scenarios.\n"
+    )
+    write_selection(destinations[2], selection)
     payload = {name: getattr(ev, name) for name in EvalResult.__dataclass_fields__
                if name != "selection_inputs_sha256"}
     payload.update(
         generator_features=sorted(ev.generator_features), readers=list(readers),
-        selection_sha256=selection.sha256 if selection is not None else None,
-        selection_file="selection.yaml" if selection is not None else None,
+        selection_sha256=selection.sha256, selection_file="selection.yaml",
     )
     _write_pair(destinations, markdown, payload)
     return dict(zip(("report", "optimize", "selection"), destinations))
@@ -2206,7 +2118,7 @@ def write_evaluation(
 
 
 def _destinations(
-    out_dir: str, names: Sequence[str], protected_paths: Sequence[str]
+    out_dir: str, names: Sequence[str], protected_paths: Sequence[str] = ()
 ) -> List[str]:
     paths = core.validate_output_files(out_dir, names, protected_paths=protected_paths)
     os.makedirs(paths[0].parent, exist_ok=True)

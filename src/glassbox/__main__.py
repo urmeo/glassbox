@@ -90,10 +90,7 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     )
     selection = evaluation.freeze_selection(search_result, scenarios, readers, args.skip_render)
     paths = evaluation.write_optimize(
-        args.out,
-        search_result,
-        [r.name for r in readers],
-        selection=selection,
+        args.out, search_result, [r.name for r in readers], selection
     )
     print("Search and evaluation use the same questions; no model is trained.")
     if any(reader.simulated for reader in readers):
@@ -191,7 +188,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
     result = evaluation.repair(
         scenario, reader, question, skip_render=args.skip_render, out_dir=args.out
     )
-    paths = evaluation.write_repair(args.out, result, scenario, question)
+    paths = evaluation.write_repair(args.out, result, question)
     print(
         "correct after %d repair turn(s)" % result.turns_to_understanding
         if result.converged

@@ -333,8 +333,8 @@ class TestDisplayPrecision(unittest.TestCase):
                         html_tokens = html.numeric or [line.split(" = ", 1)[1] for line in
                                                       "".join(html.plain).splitlines()
                                                       if line.startswith("- ")]
-                        expected = [source.item(item_id)["measured_value"]
-                                    for item_id in presentation.order]
+                        measured = {item["id"]: item["measured_value"] for item in source.items}
+                        expected = [measured[item_id] for item_id in presentation.order]
                         for tokens in (text_tokens, html_tokens):
                             actual = [parsed_number(token) for token in tokens]
                             self.assertEqual(actual, expected)
@@ -498,31 +498,24 @@ class TestReplicates(unittest.TestCase):
             variants=["table"], skip_render=True, replicates=replicates,
         ))
 
-    def test_deterministic_reader_has_zero_spread(self):
+    def test_each_replicate_answers_every_question(self):
         book = self.book(replicates=3)
-        self.assertEqual(book.replicate_count(), 3)
-        self.assertEqual(book.accuracy_std(*self.cell), 0.0)
-        self.assertEqual(book.answer_stability(*self.cell), 1.0)
+        self.assertEqual(sorted({row.replicate for row in book.results}), [0, 1, 2])
+        self.assertEqual(len(book.results), 3 * len(self.loans.questions))
+        self.assertEqual(book.accuracy(*self.cell), 1.0)
 
-    def test_missing_and_single_observation_spread(self):
+    def test_missing_cells_are_undefined(self):
         book = self.book()
-        self.assertTrue(math.isnan(book.accuracy_std("simulated:literal", "loans", "cards")))
-        self.assertEqual(book.accuracy_std(*self.cell), 0.0)
-        self.assertEqual(book.replicate_count(), 1)
+        self.assertTrue(math.isnan(book.accuracy("simulated:literal", "loans", "cards")))
         self.assertTrue(math.isnan(book.baseline("simulated:literal", "loans")))
         self.assertTrue(math.isnan(book.lift(*self.cell)))
         empty = evaluation.ScoreBook([])
-        self.assertEqual(empty.replicate_count(), 0)
         self.assertFalse(empty.all_simulated())
         self.assertTrue(math.isnan(empty.mean_accuracy("missing", "table")))
 
-    def test_varying_reader_shows_spread(self):
+    def test_accuracy_pools_replicates(self):
         book = self.book(readers=[_CyclingReader()], replicates=4)
-        cell = ("synthetic:cycling", "loans", "table")
-        self.assertEqual(book.replicate_count(), 4)
-        self.assertEqual(book.accuracy_by_replicate(*cell), [1.0, 2 / 3, 2 / 3, 2 / 3])
-        self.assertAlmostEqual(book.accuracy_std(*cell), math.sqrt(3) / 12)
-        self.assertEqual(book.answer_stability(*cell), 0.75)
+        self.assertAlmostEqual(book.accuracy("synthetic:cycling", "loans", "table"), 0.75)
 
 
 class _TruthValue:
